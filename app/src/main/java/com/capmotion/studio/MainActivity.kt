@@ -6,7 +6,6 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.ColorDrawable
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
@@ -25,7 +24,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bottomNavBar: LinearLayout
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var currentTab = 0 // 0=Home, 1=Templates, 2=Inbox, 3=Me
+    private var currentTab = 0
 
     private val pickMediaLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -76,6 +75,13 @@ class MainActivity : AppCompatActivity() {
         renderCurrentTab()
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (::storage.isInitialized) {
+            renderCurrentTab()
+        }
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         uiScope.cancel()
@@ -89,8 +95,6 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp))
         }
     }
-
-    // ==================== BOTTOM NAVIGATION ====================
 
     private fun renderBottomNav() {
         bottomNavBar.removeAllViews()
@@ -132,13 +136,11 @@ class MainActivity : AppCompatActivity() {
         contentContainer.removeAllViews()
         when (currentTab) {
             0 -> contentContainer.addView(buildHomeTab())
-            1 -> contentContainer.addView(buildPlaceholderTab("Templates", "Project templates will be connected in upcoming stages."))
-            2 -> contentContainer.addView(buildPlaceholderTab("Inbox", "Export status and system notifications appear here."))
+            1 -> contentContainer.addView(buildPlaceholderTab("Templates", "Ready-to-use templates appear here."))
+            2 -> contentContainer.addView(buildPlaceholderTab("Inbox", "Export status and notifications appear here."))
             3 -> contentContainer.addView(buildMeTab())
         }
     }
-
-    // ==================== 1. HOME TAB ====================
 
     private fun buildHomeTab(): View {
         val scroll = ScrollView(this).apply {
@@ -150,7 +152,6 @@ class MainActivity : AppCompatActivity() {
         }
         scroll.addView(body)
 
-        // Top Bar: Profile + Brand + Bell + Settings
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -197,7 +198,6 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(settingsBtn)
         body.addView(topBar)
 
-        // Prominent New Project Card
         val newProjCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -226,14 +226,12 @@ class MainActivity : AppCompatActivity() {
         })
         body.addView(newProjCard)
 
-        // Quick Actions Row (Empty Project / Recover Trash)
         val quickRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, dp(20))
         }
         quickRow.addView(buildQuickCard("Blank Project", IconType.VIDEO, AppTheme.ACCENT) {
             val p = storage.createProject()
-            renderCurrentTab()
             openProjectWorkspace(p)
         }.apply {
             (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(10)
@@ -243,7 +241,6 @@ class MainActivity : AppCompatActivity() {
         })
         body.addView(quickRow)
 
-        // Projects Section Header
         val activeProjects = storage.getActiveProjects()
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -258,13 +255,12 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
         headerRow.addView(TextView(this).apply {
-            text = "Part 1 • Autosave On"
+            text = "Media3 Engine Ready"
             textSize = 11.5f
             setTextColor(Color.parseColor(AppTheme.ACCENT))
         })
         body.addView(headerRow)
 
-        // Projects List or Empty State
         if (activeProjects.isEmpty()) {
             val emptyCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -373,8 +369,6 @@ class MainActivity : AppCompatActivity() {
         return card
     }
 
-    // ==================== PROJECT ACTIONS (CREATE / RENAME / DUPLICATE / TRASH / RECOVER) ====================
-
     private fun createProjectFromUris(uris: List<Uri>) {
         uiScope.launch {
             val clips = withContext(Dispatchers.IO) {
@@ -405,13 +399,12 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             val project = storage.createProject(initialClips = clips)
-            renderCurrentTab()
             openProjectWorkspace(project)
         }
     }
 
     private fun showProjectMenuDialog(project: VideoProject) {
-        val options = arrayOf("Open Project", "Rename", "Duplicate", "Move to Trash")
+        val options = arrayOf("Open Editor", "Rename", "Duplicate", "Move to Trash")
         AlertDialog.Builder(this)
             .setTitle(project.name)
             .setItems(options) { _, which ->
@@ -426,7 +419,7 @@ class MainActivity : AppCompatActivity() {
                     3 -> {
                         storage.moveToTrash(project.id)
                         renderCurrentTab()
-                        Toast.makeText(this, "Moved to Trash (Recoverable)", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "Moved to Trash", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -484,44 +477,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openProjectWorkspace(project: VideoProject) {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = AppTheme.roundedBg(this@MainActivity, AppTheme.BG_SECONDARY, 14, AppTheme.BORDER, 1)
-            setPadding(dp(18), dp(18), dp(18), dp(16))
+        val intent = Intent(this, EditorActivity::class.java).apply {
+            putExtra("PROJECT_ID", project.id)
         }
-        box.addView(TextView(this).apply {
-            text = project.name
-            textSize = 17f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor(AppTheme.TEXT_PRIMARY))
-        })
-        box.addView(TextView(this).apply {
-            text = "Clips: ${project.clips.size}  •  Duration: ${ProjectStorage.formatDuration(project.durationMs)}  •  ${project.resolution} @ ${project.fps}fps"
-            textSize = 12.5f
-            setTextColor(Color.parseColor(AppTheme.ACCENT))
-            setPadding(0, dp(6), 0, dp(12))
-        })
-        box.addView(TextView(this).apply {
-            text = "Project saved safely to local database. Full Media3 Video Player & Multi-Track Timeline will connect here in Part 2 & Part 3."
-            textSize = 12.5f
-            setTextColor(Color.parseColor(AppTheme.TEXT_SECONDARY))
-            setPadding(0, 0, 0, dp(16))
-        })
-        val dialog = AlertDialog.Builder(this).setView(box).create()
-        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-
-        val closeBtn = Button(this).apply {
-            text = "Close"
-            setTextColor(Color.parseColor(AppTheme.BG_MAIN))
-            typeface = Typeface.DEFAULT_BOLD
-            background = AppTheme.roundedBg(this@MainActivity, AppTheme.ACCENT, 8)
-            setOnClickListener { dialog.dismiss() }
-        }
-        box.addView(closeBtn)
-        dialog.show()
+        startActivity(intent)
     }
-
-    // ==================== OTHER TABS & HELPERS ====================
 
     private fun buildPlaceholderTab(title: String, subtitle: String): View {
         return LinearLayout(this).apply {
@@ -560,7 +520,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, 0, 0, dp(14))
             })
             addView(TextView(context).apply {
-                text = "Active Projects: $activeCount\nTrash Items: $trashCount\nEngine: Android Media3 + Hardware Codec"
+                text = "Active Projects: $activeCount\nTrash Items: $trashCount\nEngine: Android Media3 + Hardware MP4 Export"
                 textSize = 13.5f
                 setTextColor(Color.parseColor(AppTheme.TEXT_SECONDARY))
                 background = AppTheme.roundedBg(context, AppTheme.BG_CARD, 12, AppTheme.BORDER, 1)
@@ -572,7 +532,7 @@ class MainActivity : AppCompatActivity() {
     private fun showSettingsSummaryDialog() {
         AlertDialog.Builder(this)
             .setTitle("CapMotion Studio Settings")
-            .setMessage("Theme: Professional Dark (#101114)\nAutosave: Enabled\nBuild Stage: Part 1 (Home & Project Management)")
+            .setMessage("Theme: Professional Dark (#101114)\nEngine: Media3 ExoPlayer + Transformer\nExport: Hardware H.264 MP4")
             .setPositiveButton("OK", null)
             .show()
     }

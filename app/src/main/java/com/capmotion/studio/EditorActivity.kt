@@ -43,6 +43,7 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
+import com.google.common.collect.ImmutableList
 import kotlinx.coroutines.*
 import java.io.File
 import java.io.FileInputStream
@@ -1088,7 +1089,7 @@ class EditorActivity : AppCompatActivity() {
         buildTextOverlayBitmap()?.let { overlayBmp ->
             try {
                 val overlay = BitmapOverlay.createStaticBitmapOverlay(overlayBmp)
-                list.add(OverlayEffect(listOf(overlay)))
+                list.add(OverlayEffect(ImmutableList.of(overlay)))
             } catch (_: Exception) { }
         }
         return list

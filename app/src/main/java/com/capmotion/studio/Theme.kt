@@ -6,7 +6,6 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 
 object AppTheme {
-    // Master Specification Design System Colors
     const val BG_MAIN = "#101114"
     const val BG_SECONDARY = "#18191D"
     const val BG_TOOLBAR = "#202126"
@@ -16,7 +15,6 @@ object AppTheme {
     const val TEXT_SECONDARY = "#A1A2AA"
     const val ACCENT = "#20D9C5"
     const val ACCENT_SECONDARY = "#36A8FF"
-    const val DANGER = "#FF5252"
 
     fun dp(context: Context, value: Int): Int =
         (value * context.resources.displayMetrics.density).toInt()
@@ -52,13 +50,10 @@ object AppTheme {
     }
 }
 
-/**
- * Clean Custom Vector Icons (No Emojis)
- */
 enum class IconType {
     PLUS, HOME, TEMPLATES, INBOX, PROFILE, SETTINGS, BELL,
-    VIDEO, AI_SPARK, FOLDER, MORE_VERT, TRASH, RESTORE,
-    BACK, UNDO, REDO, PLAY, PAUSE, SEARCH
+    VIDEO, AI_SPARK, FOLDER, MORE_VERT, RESTORE,
+    BACK, PLAY, PAUSE, TRASH
 }
 
 class VectorIconDrawable(
@@ -105,7 +100,6 @@ class VectorIconDrawable(
                 canvas.drawPath(p, paint)
             }
             IconType.TEMPLATES -> {
-                val s = r * 0.42f
                 val gap = r * 0.16f
                 canvas.drawRoundRect(cx - r, cy - r, cx - gap, cy - gap, 4f, 4f, paint)
                 canvas.drawRoundRect(cx + gap, cy - r, cx + r, cy - gap, 4f, 4f, paint)
@@ -186,11 +180,6 @@ class VectorIconDrawable(
                 canvas.drawCircle(cx, cy, r * 0.13f, fillPaint)
                 canvas.drawCircle(cx, cy + r * 0.58f, r * 0.13f, fillPaint)
             }
-            IconType.TRASH -> {
-                canvas.drawLine(cx - r * 0.8f, cy - r * 0.5f, cx + r * 0.8f, cy - r * 0.5f, paint)
-                canvas.drawLine(cx - r * 0.3f, cy - r * 0.82f, cx + r * 0.3f, cy - r * 0.82f, paint)
-                canvas.drawRoundRect(cx - r * 0.6f, cy - r * 0.5f, cx + r * 0.6f, cy + r * 0.85f, 4f, 4f, paint)
-            }
             IconType.RESTORE -> {
                 val arc = RectF(cx - r * 0.75f, cy - r * 0.75f, cx + r * 0.75f, cy + r * 0.75f)
                 canvas.drawArc(arc, -40f, 280f, false, paint)
@@ -203,16 +192,6 @@ class VectorIconDrawable(
                     lineTo(cx + r * 0.3f, cy + r * 0.7f)
                 }
                 canvas.drawPath(p, paint)
-            }
-            IconType.UNDO -> {
-                val arc = RectF(cx - r * 0.7f, cy - r * 0.45f, cx + r * 0.7f, cy + r * 0.85f)
-                canvas.drawArc(arc, 180f, 150f, false, paint)
-                canvas.drawLine(cx - r * 0.7f, cy + r * 0.15f, cx - r * 0.3f, cy - r * 0.15f, paint)
-            }
-            IconType.REDO -> {
-                val arc = RectF(cx - r * 0.7f, cy - r * 0.45f, cx + r * 0.7f, cy + r * 0.85f)
-                canvas.drawArc(arc, 210f, 150f, false, paint)
-                canvas.drawLine(cx + r * 0.7f, cy + r * 0.15f, cx + r * 0.3f, cy - r * 0.15f, paint)
             }
             IconType.PLAY -> {
                 val p = Path().apply {
@@ -227,9 +206,10 @@ class VectorIconDrawable(
                 canvas.drawLine(cx - r * 0.35f, cy - r * 0.6f, cx - r * 0.35f, cy + r * 0.6f, paint)
                 canvas.drawLine(cx + r * 0.35f, cy - r * 0.6f, cx + r * 0.35f, cy + r * 0.6f, paint)
             }
-            IconType.SEARCH -> {
-                canvas.drawCircle(cx - r * 0.18f, cy - r * 0.18f, r * 0.52f, paint)
-                canvas.drawLine(cx + r * 0.22f, cy + r * 0.22f, cx + r * 0.82f, cy + r * 0.82f, paint)
+            IconType.TRASH -> {
+                canvas.drawLine(cx - r * 0.8f, cy - r * 0.5f, cx + r * 0.8f, cy - r * 0.5f, paint)
+                canvas.drawLine(cx - r * 0.3f, cy - r * 0.82f, cx + r * 0.3f, cy - r * 0.82f, paint)
+                canvas.drawRoundRect(cx - r * 0.6f, cy - r * 0.5f, cx + r * 0.6f, cy + r * 0.85f, 4f, 4f, paint)
             }
         }
     }

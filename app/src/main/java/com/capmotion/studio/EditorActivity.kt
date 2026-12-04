@@ -4,6 +4,7 @@ import android.app.AlertDialog
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
@@ -26,9 +27,12 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AppCompatActivity
+import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.RgbFilter
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.Composition
@@ -66,6 +70,13 @@ class EditorActivity : AppCompatActivity() {
         GLOW("Neon Glow", "Style", "#9B5DE5")
     }
 
+    private enum class CanvasRatio(val label: String, val ratioW: Int, val ratioH: Int) {
+        PORTRAIT("9:16", 9, 16),
+        LANDSCAPE("16:9", 16, 9),
+        SQUARE("1:1", 1, 1),
+        FEED("4:5", 4, 5)
+    }
+
     private lateinit var storage: ProjectStorage
     private var project: VideoProject? = null
     private var player: ExoPlayer? = null
@@ -75,13 +86,16 @@ class EditorActivity : AppCompatActivity() {
     private lateinit var textureView: TextureView
     private lateinit var previewContainer: FrameLayout
     private lateinit var effectTintOverlay: View
+    private lateinit var stickerOverlayBadge: TextView
     private lateinit var overlayTextView: TextView
     private lateinit var txtTime: TextView
     private lateinit var btnPlayIcon: ImageView
+    private lateinit var btnRatioChip: TextView
     private lateinit var btnResChip: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var filmstripContainer: LinearLayout
     private lateinit var audioTrackChip: TextView
+    private lateinit var overlayTrackChip: TextView
     private lateinit var effectsStripContainer: LinearLayout
     private lateinit var activeEffectBadge: TextView
     private lateinit var clipInfoLabel: TextView
@@ -97,6 +111,8 @@ class EditorActivity : AppCompatActivity() {
     private var musicUri: Uri? = null
     private var musicVolume = 0.7f
     private var overlayText = ""
+    private var stickerLabel = ""
+    private var selectedRatio = CanvasRatio.PORTRAIT
     private var selectedEffect = VideoEffectPreset.NONE
 
     private val addClipLauncher = registerForActivityResult(
@@ -151,6 +167,7 @@ class EditorActivity : AppCompatActivity() {
         loadTimelineFilmstrip()
         renderEffectsStrip()
         applyEffectToPreview(VideoEffectPreset.NONE)
+        applyAspectRatioToPreview()
         mainHandler.post(progressUpdater)
     }
 
@@ -191,7 +208,7 @@ class EditorActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor(AppTheme.BG_MAIN))
-            setPadding(dp(12), dp(10), dp(12), dp(8))
+            setPadding(dp(10), dp(10), dp(10), dp(8))
         }
         val backBtn = iconView(IconType.BACK, 22, AppTheme.TEXT_PRIMARY).apply {
             layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
@@ -205,40 +222,63 @@ class EditorActivity : AppCompatActivity() {
 
         topBar.addView(TextView(this).apply {
             text = proj.name
-            textSize = 14.5f
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(AppTheme.TEXT_PRIMARY))
-            setPadding(dp(8), 0, dp(8), 0)
+            setPadding(dp(6), 0, dp(6), 0)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
 
+        btnRatioChip = TextView(this).apply {
+            text = "${selectedRatio.label} ▾"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(AppTheme.ACCENT))
+            background = AppTheme.roundedBg(this@EditorActivity, AppTheme.BG_CARD, 8, AppTheme.BORDER, 1)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { rightMargin = dp(6) }
+            setOnClickListener { showRatioPicker() }
+        }
+        topBar.addView(btnRatioChip)
+
         btnResChip = TextView(this).apply {
             text = "${proj.resolution} ▾"
-            textSize = 12f
+            textSize = 11.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(AppTheme.TEXT_PRIMARY))
             background = AppTheme.roundedBg(this@EditorActivity, AppTheme.BG_CARD, 8, AppTheme.BORDER, 1)
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { rightMargin = dp(8) }
+            ).apply { rightMargin = dp(6) }
             setOnClickListener { showResolutionPicker() }
         }
         topBar.addView(btnResChip)
 
         topBar.addView(TextView(this).apply {
             text = "Export"
-            textSize = 12.5f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(AppTheme.BG_MAIN))
             background = AppTheme.roundedBg(this@EditorActivity, AppTheme.ACCENT, 8)
-            setPadding(dp(14), dp(7), dp(14), dp(7))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             setOnClickListener { startHardwareMp4Export() }
         })
         root.addView(topBar)
 
+        val stageHolder = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.15f)
+            setBackgroundColor(Color.parseColor(AppTheme.BG_MAIN))
+        }
+
         previewContainer = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.2f)
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
             setBackgroundColor(Color.BLACK)
         }
         textureView = TextureView(this).apply {
@@ -264,27 +304,45 @@ class EditorActivity : AppCompatActivity() {
 
         activeEffectBadge = TextView(this).apply {
             text = "Effect: None"
-            textSize = 11f
+            textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(AppTheme.ACCENT))
             background = AppTheme.roundedBg(this@EditorActivity, "#CC101114", 8, AppTheme.BORDER, 1)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setPadding(dp(9), dp(4), dp(9), dp(4))
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP or Gravity.START
             ).apply {
-                topMargin = dp(10)
-                leftMargin = dp(10)
+                topMargin = dp(8)
+                leftMargin = dp(8)
             }
         }
         previewContainer.addView(activeEffectBadge)
+
+        stickerOverlayBadge = TextView(this).apply {
+            visibility = View.GONE
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(AppTheme.BG_MAIN))
+            background = AppTheme.roundedBg(this@EditorActivity, AppTheme.ACCENT, 14)
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(8)
+                rightMargin = dp(8)
+            }
+        }
+        previewContainer.addView(stickerOverlayBadge)
 
         var dX = 0f
         var dY = 0f
         overlayTextView = TextView(this).apply {
             visibility = View.GONE
-            textSize = 24f
+            textSize = 22f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             setShadowLayer(6f, 2f, 2f, Color.BLACK)
@@ -309,13 +367,15 @@ class EditorActivity : AppCompatActivity() {
             }
         }
         previewContainer.addView(overlayTextView)
-        root.addView(previewContainer)
+
+        stageHolder.addView(previewContainer)
+        root.addView(stageHolder)
 
         val ctrlBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor(AppTheme.BG_MAIN))
-            setPadding(dp(14), dp(6), dp(14), dp(4))
+            setPadding(dp(14), dp(4), dp(14), dp(4))
         }
         txtTime = TextView(this).apply {
             text = "00:00 / ${ProjectStorage.formatDuration(proj.durationMs)}"
@@ -344,7 +404,7 @@ class EditorActivity : AppCompatActivity() {
 
         val timelinePanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.25f)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.35f)
             setBackgroundColor(Color.parseColor(AppTheme.BG_SECONDARY))
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
@@ -368,10 +428,10 @@ class EditorActivity : AppCompatActivity() {
         val trackRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
+            setPadding(0, dp(3), 0, dp(3))
         }
         val filmScroll = HorizontalScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f)
             isHorizontalScrollBarEnabled = false
             background = AppTheme.roundedBg(this@EditorActivity, AppTheme.BG_CARD, 8, AppTheme.ACCENT, 1)
         }
@@ -394,20 +454,35 @@ class EditorActivity : AppCompatActivity() {
         trackRow.addView(addBtn)
         timelinePanel.addView(trackRow)
 
+        val subTracksRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(2), 0, dp(4))
+        }
         audioTrackChip = TextView(this).apply {
-            text = "♪ Audio Track: Tap to Add Music"
-            textSize = 11f
+            text = "♪ Add Music"
+            textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(AppTheme.ACCENT_SECONDARY))
             background = AppTheme.roundedBg(this@EditorActivity, AppTheme.BG_CARD, 6, AppTheme.BORDER, 1)
-            setPadding(dp(10), dp(5), dp(10), dp(5))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(2); bottomMargin = dp(4) }
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
             setOnClickListener { showAudioOptionsDialog() }
         }
-        timelinePanel.addView(audioTrackChip)
+        overlayTrackChip = TextView(this).apply {
+            text = "★ Overlay / Sticker"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(AppTheme.ACCENT))
+            background = AppTheme.roundedBg(this@EditorActivity, AppTheme.BG_CARD, 6, AppTheme.BORDER, 1)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { showStickerPickerDialog() }
+        }
+        subTracksRow.addView(audioTrackChip)
+        subTracksRow.addView(overlayTrackChip)
+        timelinePanel.addView(subTracksRow)
 
         val effectsScroll = HorizontalScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -434,7 +509,7 @@ class EditorActivity : AppCompatActivity() {
         val bottomBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.parseColor(AppTheme.BG_TOOLBAR))
-            setPadding(dp(6), dp(10), dp(6), dp(12))
+            setPadding(dp(4), dp(10), dp(4), dp(12))
         }
 
         bottomBar.addView(buildToolAction("Split", IconType.VIDEO) { splitCurrentClip() })
@@ -452,6 +527,64 @@ class EditorActivity : AppCompatActivity() {
 
         root.addView(bottomBar)
         setContentView(root)
+    }
+
+    private fun applyAspectRatioToPreview() {
+        val parent = previewContainer.parent as? FrameLayout ?: return
+        parent.post {
+            val maxW = parent.width
+            val maxH = parent.height
+            if (maxW <= 0 || maxH <= 0) return@post
+
+            val targetRatio = selectedRatio.ratioW.toFloat() / selectedRatio.ratioH.toFloat()
+            val maxRatio = maxW.toFloat() / maxH.toFloat()
+
+            val finalW: Int
+            val finalH: Int
+            if (targetRatio > maxRatio) {
+                finalW = maxW
+                finalH = (maxW / targetRatio).toInt().coerceAtLeast(dp(80))
+            } else {
+                finalH = maxH
+                finalW = (maxH * targetRatio).toInt().coerceAtLeast(dp(80))
+            }
+            previewContainer.layoutParams = FrameLayout.LayoutParams(finalW, finalH, Gravity.CENTER)
+            previewContainer.requestLayout()
+        }
+    }
+
+    private fun showRatioPicker() {
+        val items = CanvasRatio.entries.map { it.label }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Canvas Aspect Ratio")
+            .setItems(items) { _, idx ->
+                selectedRatio = CanvasRatio.entries[idx]
+                btnRatioChip.text = "${selectedRatio.label} ▾"
+                project?.let {
+                    it.aspectRatio = selectedRatio.label
+                    storage.saveProject(it)
+                }
+                applyAspectRatioToPreview()
+            }
+            .show()
+    }
+
+    private fun showStickerPickerDialog() {
+        val stickers = arrayOf("None", "★ CAPMOTION", "▶ REELS HD", "✦ PRO EDIT", "♥ TRENDING")
+        AlertDialog.Builder(this)
+            .setTitle("Overlay Badge / Sticker")
+            .setItems(stickers) { _, idx ->
+                stickerLabel = if (idx == 0) "" else stickers[idx]
+                if (stickerLabel.isEmpty()) {
+                    stickerOverlayBadge.visibility = View.GONE
+                    overlayTrackChip.text = "★ Overlay / Sticker"
+                } else {
+                    stickerOverlayBadge.text = stickerLabel
+                    stickerOverlayBadge.visibility = View.VISIBLE
+                    overlayTrackChip.text = "★ $stickerLabel"
+                }
+            }
+            .show()
     }
 
     private fun renderEffectsStrip() {
@@ -680,9 +813,9 @@ class EditorActivity : AppCompatActivity() {
 
     private fun updateAudioTrackChip() {
         audioTrackChip.text = if (musicUri != null) {
-            "♪ Audio Track Attached • Vol ${(musicVolume * 100).toInt()}%"
+            "♪ Music ${(musicVolume * 100).toInt()}%"
         } else {
-            "♪ Audio Track: Tap to Add Music"
+            "♪ Add Music"
         }
     }
 
@@ -714,7 +847,7 @@ class EditorActivity : AppCompatActivity() {
             addView(iconView(icon, 20, AppTheme.TEXT_PRIMARY))
             addView(TextView(context).apply {
                 text = label
-                textSize = 11f
+                textSize = 10.5f
                 setTextColor(Color.parseColor(AppTheme.TEXT_SECONDARY))
                 setPadding(0, dp(4), 0, 0)
             })
@@ -914,12 +1047,51 @@ class EditorActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun buildMedia3VideoEffects(): List<androidx.media3.common.Effect> {
-        return when (selectedEffect) {
-            VideoEffectPreset.BW -> listOf(RgbFilter.createGrayscaleFilter())
-            VideoEffectPreset.RETRO -> listOf(RgbFilter.createInvertedFilter())
-            else -> emptyList()
+    private fun buildTextOverlayBitmap(): Bitmap? {
+        val combinedText = listOfNotNull(
+            stickerLabel.takeIf { it.isNotBlank() },
+            overlayText.takeIf { it.isNotBlank() }
+        ).joinToString("\n")
+        if (combinedText.isBlank()) return null
+
+        val bmp = Bitmap.createBitmap(900, 260, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.BLACK
+            textSize = 54f
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
         }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 54f
+            typeface = Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+        val lines = combinedText.split("\n")
+        val startY = 120f - ((lines.size - 1) * 32f)
+        lines.forEachIndexed { idx, line ->
+            val y = startY + (idx * 68f)
+            canvas.drawText(line, 453f, y + 3f, shadowPaint)
+            canvas.drawText(line, 450f, y, textPaint)
+        }
+        return bmp
+    }
+
+    private fun buildMedia3VideoEffects(): List<Effect> {
+        val list = mutableListOf<Effect>()
+        when (selectedEffect) {
+            VideoEffectPreset.BW -> list.add(RgbFilter.createGrayscaleFilter())
+            VideoEffectPreset.RETRO -> list.add(RgbFilter.createInvertedFilter())
+            else -> Unit
+        }
+        buildTextOverlayBitmap()?.let { overlayBmp ->
+            try {
+                val overlay = BitmapOverlay.createStaticBitmapOverlay(overlayBmp)
+                list.add(OverlayEffect(listOf(overlay)))
+            } catch (_: Exception) { }
+        }
+        return list
     }
 
     private fun startHardwareMp4Export() {
@@ -939,7 +1111,7 @@ class EditorActivity : AppCompatActivity() {
             setPadding(dp(20), dp(20), dp(20), dp(20))
         }
         val progressDialog = AlertDialog.Builder(this)
-            .setTitle("CapMotion Export (${proj.resolution} • ${selectedEffect.title})")
+            .setTitle("CapMotion Export (${selectedRatio.label} • ${proj.resolution})")
             .setView(progressText)
             .setCancelable(false)
             .setNegativeButton("Cancel") { _, _ ->
@@ -1085,7 +1257,7 @@ class EditorActivity : AppCompatActivity() {
                 filmstripContainer.addView(ImageView(this@EditorActivity).apply {
                     setImageBitmap(bmp)
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(2) }
+                    layoutParams = LinearLayout.LayoutParams(dp(38), dp(38)).apply { rightMargin = dp(2) }
                 })
             }
         }

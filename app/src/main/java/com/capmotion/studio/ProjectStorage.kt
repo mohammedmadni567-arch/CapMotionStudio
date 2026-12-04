@@ -36,7 +36,7 @@ data class VideoProject(
 class ProjectStorage(private val context: Context) {
 
     private val dbFile: File
-        get() = File(context.filesDir, "capmotion_projects_v2.json")
+        get() = File(context.filesDir, "capmotion_projects.json")
 
     fun getActiveProjects(): List<VideoProject> {
         return readAllFromDisk()

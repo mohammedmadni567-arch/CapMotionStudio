@@ -5,6 +5,9 @@ import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -25,10 +28,12 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.RgbFilter
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
@@ -42,6 +47,24 @@ import java.util.*
 @OptIn(UnstableApi::class)
 class EditorActivity : AppCompatActivity() {
 
+    private enum class VideoEffectPreset(
+        val title: String,
+        val category: String,
+        val accentHex: String
+    ) {
+        NONE("None", "Basic", AppTheme.TEXT_SECONDARY),
+        VIVID("Vivid Pop", "Color", "#20D9C5"),
+        WARM("Warm Film", "Color", "#FF9F43"),
+        COOL("Cool Teal", "Color", "#36A8FF"),
+        RETRO("Retro 90s", "Retro", "#F368E0"),
+        BW("B&W Noir", "Retro", "#E0E0E0"),
+        FADE("Soft Fade", "Cinema", "#A29BFE"),
+        CONTRAST("Punch HDR", "Cinema", "#FF6B6B"),
+        GLITCH("Glitch Shift", "Motion", "#00F5D4"),
+        SHAKE("Shake Pulse", "Motion", "#FEE440"),
+        GLOW("Neon Glow", "Style", "#9B5DE5")
+    }
+
     private lateinit var storage: ProjectStorage
     private var project: VideoProject? = null
     private var player: ExoPlayer? = null
@@ -49,12 +72,15 @@ class EditorActivity : AppCompatActivity() {
 
     private lateinit var textureView: TextureView
     private lateinit var previewContainer: FrameLayout
+    private lateinit var effectTintOverlay: View
     private lateinit var overlayTextView: TextView
     private lateinit var txtTime: TextView
     private lateinit var btnPlayIcon: ImageView
     private lateinit var btnResChip: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var filmstripContainer: LinearLayout
+    private lateinit var effectsStripContainer: LinearLayout
+    private lateinit var activeEffectBadge: TextView
     private lateinit var clipInfoLabel: TextView
     private lateinit var muteLabel: TextView
     private lateinit var speedLabel: TextView
@@ -66,6 +92,7 @@ class EditorActivity : AppCompatActivity() {
     private var currentSpeed = 1.0f
     private var isMuted = false
     private var overlayText = ""
+    private var selectedEffect = VideoEffectPreset.NONE
 
     private val addClipLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -84,8 +111,9 @@ class EditorActivity : AppCompatActivity() {
                 txtTime.text = "${ProjectStorage.formatDuration(pos)} / ${ProjectStorage.formatDuration(dur)}"
                 seekBar.max = dur.toInt()
                 seekBar.progress = pos.toInt()
+                applyLiveMotionTick(p.isPlaying, pos)
             }
-            mainHandler.postDelayed(this, 100)
+            mainHandler.postDelayed(this, 60)
         }
     }
 
@@ -107,6 +135,8 @@ class EditorActivity : AppCompatActivity() {
         buildEditorUI()
         setupExoPlayer()
         loadTimelineFilmstrip()
+        renderEffectsStrip()
+        applyEffectToPreview(VideoEffectPreset.NONE)
         mainHandler.post(progressUpdater)
     }
 
@@ -192,7 +222,7 @@ class EditorActivity : AppCompatActivity() {
         root.addView(topBar)
 
         previewContainer = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.35f)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.25f)
             setBackgroundColor(Color.BLACK)
         }
         textureView = TextureView(this).apply {
@@ -204,6 +234,35 @@ class EditorActivity : AppCompatActivity() {
             setOnClickListener { togglePlayPause() }
         }
         previewContainer.addView(textureView)
+
+        effectTintOverlay = View(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setBackgroundColor(Color.TRANSPARENT)
+            isClickable = false
+            isFocusable = false
+        }
+        previewContainer.addView(effectTintOverlay)
+
+        activeEffectBadge = TextView(this).apply {
+            text = "Effect: None"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(AppTheme.ACCENT))
+            background = AppTheme.roundedBg(this@EditorActivity, "#CC101114", 8, AppTheme.BORDER, 1)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            ).apply {
+                topMargin = dp(10)
+                leftMargin = dp(10)
+            }
+        }
+        previewContainer.addView(activeEffectBadge)
 
         var dX = 0f
         var dY = 0f
@@ -240,7 +299,7 @@ class EditorActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(Color.parseColor(AppTheme.BG_MAIN))
-            setPadding(dp(14), dp(8), dp(14), dp(6))
+            setPadding(dp(14), dp(6), dp(14), dp(4))
         }
         txtTime = TextView(this).apply {
             text = "00:00 / ${ProjectStorage.formatDuration(proj.durationMs)}"
@@ -269,9 +328,9 @@ class EditorActivity : AppCompatActivity() {
 
         val timelinePanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 0.95f)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.15f)
             setBackgroundColor(Color.parseColor(AppTheme.BG_SECONDARY))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
         }
 
         seekBar = SeekBar(this).apply {
@@ -292,10 +351,10 @@ class EditorActivity : AppCompatActivity() {
         val trackRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(8), 0, dp(8))
+            setPadding(0, dp(6), 0, dp(6))
         }
         val filmScroll = HorizontalScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(56), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
             isHorizontalScrollBarEnabled = false
             background = AppTheme.roundedBg(this@EditorActivity, AppTheme.BG_CARD, 8, AppTheme.ACCENT, 1)
         }
@@ -319,11 +378,27 @@ class EditorActivity : AppCompatActivity() {
         timelinePanel.addView(trackRow)
 
         timelinePanel.addView(TextView(this).apply {
-            text = "Main Video Track  •  Drag text on preview • Tap Export for MP4"
+            text = "Effects Library (Color • Retro • Cinema • Motion • Style)"
             textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor(AppTheme.TEXT_SECONDARY))
-            setPadding(0, dp(4), 0, 0)
+            setPadding(0, dp(2), 0, dp(4))
         })
+
+        val effectsScroll = HorizontalScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+            isHorizontalScrollBarEnabled = false
+        }
+        effectsStripContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        effectsScroll.addView(effectsStripContainer)
+        timelinePanel.addView(effectsScroll)
+
         root.addView(timelinePanel)
 
         val divider = View(this).apply {
@@ -352,6 +427,159 @@ class EditorActivity : AppCompatActivity() {
 
         root.addView(bottomBar)
         setContentView(root)
+    }
+
+    private fun renderEffectsStrip() {
+        effectsStripContainer.removeAllViews()
+        VideoEffectPreset.entries.forEach { preset ->
+            val isSelected = preset == selectedEffect
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                background = AppTheme.roundedBg(
+                    this@EditorActivity,
+                    if (isSelected) AppTheme.BG_CARD else AppTheme.BG_MAIN,
+                    8,
+                    if (isSelected) preset.accentHex else AppTheme.BORDER,
+                    if (isSelected) 2 else 1
+                )
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = dp(8) }
+                setOnClickListener {
+                    selectedEffect = preset
+                    renderEffectsStrip()
+                    applyEffectToPreview(preset)
+                }
+            }
+            card.addView(TextView(this).apply {
+                text = preset.category.uppercase(Locale.US)
+                textSize = 9f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor(preset.accentHex))
+            })
+            card.addView(TextView(this).apply {
+                text = preset.title
+                textSize = 11.5f
+                typeface = if (isSelected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(Color.parseColor(if (isSelected) AppTheme.TEXT_PRIMARY else AppTheme.TEXT_SECONDARY))
+                setPadding(0, dp(2), 0, 0)
+            })
+            effectsStripContainer.addView(card)
+        }
+    }
+
+    private fun buildColorMatrixForPreset(preset: VideoEffectPreset): ColorMatrix? {
+        return when (preset) {
+            VideoEffectPreset.NONE, VideoEffectPreset.GLITCH, VideoEffectPreset.SHAKE -> null
+            VideoEffectPreset.VIVID -> ColorMatrix().apply {
+                setSaturation(1.55f)
+                postConcat(ColorMatrix(floatArrayOf(
+                    1.08f, 0f, 0f, 0f, 6f,
+                    0f, 1.08f, 0f, 0f, 6f,
+                    0f, 0f, 1.10f, 0f, 8f,
+                    0f, 0f, 0f, 1f, 0f
+                )))
+            }
+            VideoEffectPreset.WARM -> ColorMatrix(floatArrayOf(
+                1.18f, 0.04f, 0f, 0f, 10f,
+                0.03f, 1.04f, 0f, 0f, 4f,
+                0f, 0f, 0.85f, 0f, -6f,
+                0f, 0f, 0f, 1f, 0f
+            ))
+            VideoEffectPreset.COOL -> ColorMatrix(floatArrayOf(
+                0.86f, 0f, 0.04f, 0f, -4f,
+                0f, 1.02f, 0.04f, 0f, 4f,
+                0.04f, 0.04f, 1.22f, 0f, 12f,
+                0f, 0f, 0f, 1f, 0f
+            ))
+            VideoEffectPreset.RETRO -> ColorMatrix(floatArrayOf(
+                0.393f + 0.607f * 0.65f, 0.769f * 0.65f, 0.189f * 0.65f, 0f, 8f,
+                0.349f * 0.65f, 0.686f + 0.314f * 0.65f, 0.168f * 0.65f, 0f, 4f,
+                0.272f * 0.65f, 0.534f * 0.65f, 0.131f + 0.869f * 0.65f, 0f, -4f,
+                0f, 0f, 0f, 1f, 0f
+            ))
+            VideoEffectPreset.BW -> ColorMatrix().apply {
+                setSaturation(0f)
+                postConcat(ColorMatrix(floatArrayOf(
+                    1.15f, 0f, 0f, 0f, -10f,
+                    0f, 1.15f, 0f, 0f, -10f,
+                    0f, 0f, 1.15f, 0f, -10f,
+                    0f, 0f, 0f, 1f, 0f
+                )))
+            }
+            VideoEffectPreset.FADE -> ColorMatrix(floatArrayOf(
+                0.88f, 0f, 0f, 0f, 24f,
+                0f, 0.88f, 0f, 0f, 24f,
+                0f, 0f, 0.90f, 0f, 26f,
+                0f, 0f, 0f, 1f, 0f
+            ))
+            VideoEffectPreset.CONTRAST -> ColorMatrix(floatArrayOf(
+                1.35f, 0f, 0f, 0f, -26f,
+                0f, 1.35f, 0f, 0f, -26f,
+                0f, 0f, 1.35f, 0f, -26f,
+                0f, 0f, 0f, 1f, 0f
+            ))
+            VideoEffectPreset.GLOW -> ColorMatrix().apply {
+                setSaturation(1.45f)
+                postConcat(ColorMatrix(floatArrayOf(
+                    1.12f, 0f, 0.08f, 0f, 10f,
+                    0f, 1.04f, 0.06f, 0f, 6f,
+                    0.08f, 0.04f, 1.20f, 0f, 14f,
+                    0f, 0f, 0f, 1f, 0f
+                )))
+            }
+        }
+    }
+
+    private fun applyEffectToPreview(preset: VideoEffectPreset) {
+        val cm = buildColorMatrixForPreset(preset)
+        val layerPaint = Paint().apply {
+            if (cm != null) {
+                colorFilter = ColorMatrixColorFilter(cm)
+            }
+        }
+        textureView.setLayerType(View.LAYER_TYPE_HARDWARE, if (cm != null) layerPaint else null)
+        textureView.translationX = 0f
+        textureView.translationY = 0f
+        textureView.scaleX = 1f
+        textureView.scaleY = 1f
+
+        effectTintOverlay.setBackgroundColor(
+            when (preset) {
+                VideoEffectPreset.WARM -> Color.parseColor("#18FF9F43")
+                VideoEffectPreset.COOL -> Color.parseColor("#1836A8FF")
+                VideoEffectPreset.RETRO -> Color.parseColor("#16F368E0")
+                VideoEffectPreset.GLOW -> Color.parseColor("#1C9B5DE5")
+                else -> Color.TRANSPARENT
+            }
+        )
+        activeEffectBadge.text = "Effect: ${preset.title}"
+        activeEffectBadge.setTextColor(Color.parseColor(preset.accentHex))
+    }
+
+    private fun applyLiveMotionTick(isPlaying: Boolean, positionMs: Long) {
+        if (!isPlaying) return
+        when (selectedEffect) {
+            VideoEffectPreset.GLITCH -> {
+                val pulse = ((positionMs / 120L) % 5L) == 0L
+                if (pulse) {
+                    textureView.translationX = (((positionMs % 17L) - 8L) * 1.4f)
+                    effectTintOverlay.setBackgroundColor(Color.parseColor("#2400F5D4"))
+                } else {
+                    textureView.translationX = 0f
+                    effectTintOverlay.setBackgroundColor(Color.TRANSPARENT)
+                }
+            }
+            VideoEffectPreset.SHAKE -> {
+                val amp = 4.5f
+                textureView.translationX = (Math.sin(positionMs * 0.045) * amp).toFloat()
+                textureView.translationY = (Math.cos(positionMs * 0.06) * amp).toFloat()
+            }
+            else -> Unit
+        }
     }
 
     private fun buildToolAction(label: String, icon: IconType, onClick: () -> Unit): LinearLayout {
@@ -383,6 +611,9 @@ class EditorActivity : AppCompatActivity() {
                 btnPlayIcon.setImageDrawable(
                     VectorIconDrawable(if (isPlaying) IconType.PAUSE else IconType.PLAY, AppTheme.TEXT_PRIMARY)
                 )
+                if (!isPlaying) {
+                    applyEffectToPreview(selectedEffect)
+                }
             }
 
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -557,6 +788,14 @@ class EditorActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun buildMedia3VideoEffects(): List<androidx.media3.common.Effect> {
+        return when (selectedEffect) {
+            VideoEffectPreset.BW -> listOf(RgbFilter.createGrayscaleFilter())
+            VideoEffectPreset.RETRO -> listOf(RgbFilter.createInvertedFilter())
+            else -> emptyList()
+        }
+    }
+
     private fun startHardwareMp4Export() {
         val proj = project ?: return
         if (proj.clips.isEmpty()) {
@@ -564,6 +803,7 @@ class EditorActivity : AppCompatActivity() {
             return
         }
         player?.pause()
+        applyEffectToPreview(selectedEffect)
 
         val progressText = TextView(this).apply {
             text = "Exporting MP4... 0%"
@@ -572,7 +812,7 @@ class EditorActivity : AppCompatActivity() {
             setPadding(dp(20), dp(20), dp(20), dp(20))
         }
         val progressDialog = AlertDialog.Builder(this)
-            .setTitle("CapMotion Export (${proj.resolution})")
+            .setTitle("CapMotion Export (${proj.resolution} • ${selectedEffect.title})")
             .setView(progressText)
             .setCancelable(false)
             .setNegativeButton("Cancel") { _, _ ->
@@ -583,6 +823,7 @@ class EditorActivity : AppCompatActivity() {
 
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
         val tempFile = File(cacheDir, "CapMotion_${proj.resolution}_$stamp.mp4")
+        val videoEffects = buildMedia3VideoEffects()
 
         val editedItems = proj.clips.map { clip ->
             val mediaItem = MediaItem.Builder()
@@ -596,6 +837,7 @@ class EditorActivity : AppCompatActivity() {
                 .build()
             EditedMediaItem.Builder(mediaItem)
                 .setRemoveAudio(isMuted)
+                .setEffects(Effects(emptyList(), videoEffects))
                 .build()
         }
 
@@ -711,7 +953,7 @@ class EditorActivity : AppCompatActivity() {
                 filmstripContainer.addView(ImageView(this@EditorActivity).apply {
                     setImageBitmap(bmp)
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    layoutParams = LinearLayout.LayoutParams(dp(50), dp(50)).apply { rightMargin = dp(2) }
+                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(2) }
                 })
             }
         }

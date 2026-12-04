@@ -10,6 +10,7 @@ import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -68,6 +69,7 @@ class EditorActivity : AppCompatActivity() {
     private lateinit var storage: ProjectStorage
     private var project: VideoProject? = null
     private var player: ExoPlayer? = null
+    private var bgMusicPlayer: MediaPlayer? = null
     private var activeTransformer: Transformer? = null
 
     private lateinit var textureView: TextureView
@@ -79,6 +81,7 @@ class EditorActivity : AppCompatActivity() {
     private lateinit var btnResChip: TextView
     private lateinit var seekBar: SeekBar
     private lateinit var filmstripContainer: LinearLayout
+    private lateinit var audioTrackChip: TextView
     private lateinit var effectsStripContainer: LinearLayout
     private lateinit var activeEffectBadge: TextView
     private lateinit var clipInfoLabel: TextView
@@ -91,6 +94,8 @@ class EditorActivity : AppCompatActivity() {
     private var currentClipIndex = 0
     private var currentSpeed = 1.0f
     private var isMuted = false
+    private var musicUri: Uri? = null
+    private var musicVolume = 0.7f
     private var overlayText = ""
     private var selectedEffect = VideoEffectPreset.NONE
 
@@ -99,6 +104,14 @@ class EditorActivity : AppCompatActivity() {
     ) { uris ->
         if (uris.isNotEmpty()) {
             addClipsToProject(uris)
+        }
+    }
+
+    private val pickAudioLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            attachBackgroundAudio(uri)
         }
     }
 
@@ -112,6 +125,7 @@ class EditorActivity : AppCompatActivity() {
                 seekBar.max = dur.toInt()
                 seekBar.progress = pos.toInt()
                 applyLiveMotionTick(p.isPlaying, pos)
+                syncMusicPlayback(p.isPlaying, pos)
             }
             mainHandler.postDelayed(this, 60)
         }
@@ -143,6 +157,7 @@ class EditorActivity : AppCompatActivity() {
     override fun onPause() {
         super.onPause()
         player?.pause()
+        bgMusicPlayer?.pause()
         project?.let { storage.saveProject(it) }
     }
 
@@ -151,6 +166,7 @@ class EditorActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(progressUpdater)
         activeTransformer?.cancel()
         uiScope.cancel()
+        releaseMusicPlayer()
         player?.release()
         player = null
     }
@@ -222,7 +238,7 @@ class EditorActivity : AppCompatActivity() {
         root.addView(topBar)
 
         previewContainer = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.25f)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.2f)
             setBackgroundColor(Color.BLACK)
         }
         textureView = TextureView(this).apply {
@@ -328,7 +344,7 @@ class EditorActivity : AppCompatActivity() {
 
         val timelinePanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.15f)
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1.25f)
             setBackgroundColor(Color.parseColor(AppTheme.BG_SECONDARY))
             setPadding(dp(12), dp(6), dp(12), dp(6))
         }
@@ -338,6 +354,7 @@ class EditorActivity : AppCompatActivity() {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (fromUser) {
                         player?.seekTo(progress.toLong())
+                        syncMusicPlayback(player?.isPlaying == true, progress.toLong())
                         val dur = player?.duration?.coerceAtLeast(1L) ?: 1L
                         txtTime.text = "${ProjectStorage.formatDuration(progress.toLong())} / ${ProjectStorage.formatDuration(dur)}"
                     }
@@ -351,10 +368,10 @@ class EditorActivity : AppCompatActivity() {
         val trackRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(6), 0, dp(6))
+            setPadding(0, dp(4), 0, dp(4))
         }
         val filmScroll = HorizontalScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(44), 1f)
             isHorizontalScrollBarEnabled = false
             background = AppTheme.roundedBg(this@EditorActivity, AppTheme.BG_CARD, 8, AppTheme.ACCENT, 1)
         }
@@ -377,13 +394,20 @@ class EditorActivity : AppCompatActivity() {
         trackRow.addView(addBtn)
         timelinePanel.addView(trackRow)
 
-        timelinePanel.addView(TextView(this).apply {
-            text = "Effects Library (Color • Retro • Cinema • Motion • Style)"
+        audioTrackChip = TextView(this).apply {
+            text = "♪ Audio Track: Tap to Add Music"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor(AppTheme.TEXT_SECONDARY))
-            setPadding(0, dp(2), 0, dp(4))
-        })
+            setTextColor(Color.parseColor(AppTheme.ACCENT_SECONDARY))
+            background = AppTheme.roundedBg(this@EditorActivity, AppTheme.BG_CARD, 6, AppTheme.BORDER, 1)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2); bottomMargin = dp(4) }
+            setOnClickListener { showAudioOptionsDialog() }
+        }
+        timelinePanel.addView(audioTrackChip)
 
         val effectsScroll = HorizontalScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -422,6 +446,7 @@ class EditorActivity : AppCompatActivity() {
         muteLabel = muteAction.getChildAt(1) as TextView
         bottomBar.addView(muteAction)
 
+        bottomBar.addView(buildToolAction("Audio", IconType.FOLDER) { showAudioOptionsDialog() })
         bottomBar.addView(buildToolAction("Text", IconType.AI_SPARK) { showTextDialog() })
         bottomBar.addView(buildToolAction("Delete", IconType.TRASH) { deleteCurrentClip() })
 
@@ -582,6 +607,104 @@ class EditorActivity : AppCompatActivity() {
         }
     }
 
+    private fun showAudioOptionsDialog() {
+        val opts = if (musicUri != null) {
+            arrayOf("Replace Background Music", "Adjust Music Volume (${(musicVolume * 100).toInt()}%)", "Remove Music")
+        } else {
+            arrayOf("Pick Audio / Music File")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Audio Track")
+            .setItems(opts) { _, which ->
+                if (musicUri != null) {
+                    when (which) {
+                        0 -> pickAudioLauncher.launch(arrayOf("audio/*"))
+                        1 -> showMusicVolumeDialog()
+                        2 -> clearBackgroundAudio()
+                    }
+                } else {
+                    pickAudioLauncher.launch(arrayOf("audio/*"))
+                }
+            }
+            .show()
+    }
+
+    private fun showMusicVolumeDialog() {
+        val levels = arrayOf("25%", "50%", "70% (Default)", "100%")
+        val values = floatArrayOf(0.25f, 0.5f, 0.7f, 1.0f)
+        AlertDialog.Builder(this)
+            .setTitle("Background Music Volume")
+            .setItems(levels) { _, idx ->
+                musicVolume = values[idx]
+                bgMusicPlayer?.setVolume(musicVolume, musicVolume)
+                updateAudioTrackChip()
+            }
+            .show()
+    }
+
+    private fun attachBackgroundAudio(uri: Uri) {
+        try {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) { }
+        releaseMusicPlayer()
+        musicUri = uri
+        try {
+            bgMusicPlayer = MediaPlayer().apply {
+                setDataSource(this@EditorActivity, uri)
+                isLooping = true
+                setVolume(musicVolume, musicVolume)
+                prepare()
+            }
+            updateAudioTrackChip()
+            Toast.makeText(this, "Music attached to audio track", Toast.LENGTH_SHORT).show()
+        } catch (_: Exception) {
+            musicUri = null
+            Toast.makeText(this, "Could not load selected audio", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun clearBackgroundAudio() {
+        releaseMusicPlayer()
+        musicUri = null
+        updateAudioTrackChip()
+        Toast.makeText(this, "Background music removed", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun releaseMusicPlayer() {
+        try {
+            bgMusicPlayer?.stop()
+        } catch (_: Exception) { }
+        bgMusicPlayer?.release()
+        bgMusicPlayer = null
+    }
+
+    private fun updateAudioTrackChip() {
+        audioTrackChip.text = if (musicUri != null) {
+            "♪ Audio Track Attached • Vol ${(musicVolume * 100).toInt()}%"
+        } else {
+            "♪ Audio Track: Tap to Add Music"
+        }
+    }
+
+    private fun syncMusicPlayback(isPlaying: Boolean, positionMs: Long) {
+        val mp = bgMusicPlayer ?: return
+        try {
+            if (isPlaying) {
+                if (!mp.isPlaying) {
+                    mp.start()
+                }
+                if (mp.duration > 0) {
+                    val targetPos = (positionMs % mp.duration).toInt()
+                    if (Math.abs(mp.currentPosition - targetPos) > 450) {
+                        mp.seekTo(targetPos)
+                    }
+                }
+            } else if (mp.isPlaying) {
+                mp.pause()
+            }
+        } catch (_: Exception) { }
+    }
+
     private fun buildToolAction(label: String, icon: IconType, onClick: () -> Unit): LinearLayout {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -613,6 +736,9 @@ class EditorActivity : AppCompatActivity() {
                 )
                 if (!isPlaying) {
                     applyEffectToPreview(selectedEffect)
+                    bgMusicPlayer?.pause()
+                } else {
+                    syncMusicPlayback(true, exo.currentPosition.coerceAtLeast(0L))
                 }
             }
 
@@ -803,6 +929,7 @@ class EditorActivity : AppCompatActivity() {
             return
         }
         player?.pause()
+        bgMusicPlayer?.pause()
         applyEffectToPreview(selectedEffect)
 
         val progressText = TextView(this).apply {
@@ -841,8 +968,13 @@ class EditorActivity : AppCompatActivity() {
                 .build()
         }
 
-        val sequence = EditedMediaItemSequence(editedItems)
-        val composition = Composition.Builder(listOf(sequence)).build()
+        val sequences = mutableListOf(EditedMediaItemSequence(editedItems))
+        musicUri?.let { audioUri ->
+            val audioMediaItem = MediaItem.fromUri(audioUri)
+            val audioEditedItem = EditedMediaItem.Builder(audioMediaItem).build()
+            sequences.add(EditedMediaItemSequence(listOf(audioEditedItem)))
+        }
+        val composition = Composition.Builder(sequences).build()
 
         val progressHolder = ProgressHolder()
         val pollProgress = object : Runnable {
@@ -953,7 +1085,7 @@ class EditorActivity : AppCompatActivity() {
                 filmstripContainer.addView(ImageView(this@EditorActivity).apply {
                     setImageBitmap(bmp)
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply { rightMargin = dp(2) }
+                    layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply { rightMargin = dp(2) }
                 })
             }
         }
